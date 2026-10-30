@@ -104,6 +104,8 @@ const renameCampaignButton = document.getElementById("rename-campaign-button");
 const backToCampaignsButton = document.getElementById("back-to-campaigns");
 
 const newNoteButton = document.getElementById("new-note");
+const favouritesTabButton = document.getElementById("favourites-tab");
+const noteSearchInput = document.getElementById("note-search");
 const notePanes = document.getElementById("note-panes");
 const noteList = document.getElementById("note-sidebar");
 
@@ -256,6 +258,9 @@ const noteDiscardButton = document.getElementById("note-discard-button");
 
 const DEFAULT_CATEGORY = "characters";
 const MAP_CATEGORY = "map";
+// Not a real category: the Favourites tab, listing the user's starred notes
+// from every category.
+const FAVOURITES_CATEGORY = "favourites";
 const NPCS_CATEGORY = "npcs";
 const ENEMIES_CATEGORY = "enemies";
 const LOCATIONS_CATEGORY = "locations";
@@ -515,6 +520,52 @@ tabButtons.forEach(function(tabButton, tabIndex) {
 });
 
 
+// The tab to go back to when Favourites is pressed again.
+let categoryBeforeFavourites = DEFAULT_CATEGORY;
+
+favouritesTabButton.addEventListener("click", function() {
+    if (currentCategory === FAVOURITES_CATEGORY) {
+        selectCategory(categoryBeforeFavourites);
+        return;
+    }
+
+    categoryBeforeFavourites = currentCategory;
+    selectCategory(FAVOURITES_CATEGORY);
+});
+
+noteSearchInput.addEventListener("input", function() {
+    if (currentCampaign && currentCategory !== MAP_CATEGORY) {
+        renderNotes(currentCampaign);
+    }
+});
+
+noteSearchInput.addEventListener("keydown", function(event) {
+    if (event.key === "Escape" && noteSearchInput.value) {
+        event.preventDefault();
+        clearNoteSearch();
+    }
+});
+
+function getNoteSearch() {
+    return noteSearchInput.value.trim().toLowerCase();
+}
+
+function clearNoteSearch() {
+    noteSearchInput.value = "";
+
+    if (currentCampaign && currentCategory !== MAP_CATEGORY) {
+        renderNotes(currentCampaign);
+    }
+}
+
+// Whether a note's title, summary or text contains the search.
+function noteMatchesSearch(note, search) {
+    return [note.title, note.description, note.content].some(function(text) {
+        return (text || "").toLowerCase().includes(search);
+    });
+}
+
+
 function selectCategory(category) {
     currentCategory = category;
     selectedNoteId = null;
@@ -530,8 +581,14 @@ function selectCategory(category) {
         tabButton.classList.toggle("active", isSelected);
     });
 
+    const isFavourites = category === FAVOURITES_CATEGORY;
+
+    favouritesTabButton.classList.toggle("active", isFavourites);
+    favouritesTabButton.setAttribute("aria-pressed", String(isFavourites));
+
     if (category === MAP_CATEGORY) {
         newNoteButton.classList.add("hidden");
+        noteSearchInput.classList.add("hidden");
         notePanes.classList.add("hidden");
         showWorldMapView();
         mapView.classList.remove("hidden");
@@ -539,7 +596,9 @@ function selectCategory(category) {
         renderMap(currentCampaign);
     } else {
         mapView.classList.add("hidden");
-        newNoteButton.classList.toggle("hidden", !canEditCampaign(currentCampaign));
+        // Favourites span every category, so there's none to create in.
+        newNoteButton.classList.toggle("hidden", isFavourites || !canEditCampaign(currentCampaign));
+        noteSearchInput.classList.remove("hidden");
         notePanes.classList.remove("hidden");
 
         renderNotes(currentCampaign);
@@ -1365,6 +1424,11 @@ async function removePin(campaign, pinId, territory) {
 
 
 function navigateToNote(campaign, note) {
+    // A search that would hide the note gets out of the way.
+    if (getNoteSearch() && !noteMatchesSearch(note, getNoteSearch())) {
+        noteSearchInput.value = "";
+    }
+
     expandNoteAncestors(campaign, note);
     selectCategory(note.category || DEFAULT_CATEGORY);
     selectNote(campaign, note);
@@ -4338,14 +4402,20 @@ async function displayCampaign(campaign) {
     currentCampaign = campaign;
 
     try {
-        const [{ notes, drafts }, mapPins] = await Promise.all([
+        const [{ notes, drafts }, mapPins, favouriteNoteIds] = await Promise.all([
             api.listNotes(campaign.id),
-            api.listPins(campaign.id)
+            api.listPins(campaign.id),
+            // Extra: if favourites don't load, the campaign still opens.
+            api.listFavourites(campaign.id).catch(function(error) {
+                console.warn("Couldn't load favourites:", error);
+                return [];
+            })
         ]);
 
         campaign.notes = notes;
         campaign.drafts = mergeWithPendingDrafts(campaign.id, drafts);
         campaign.mapPins = mapPins;
+        campaign.favouriteNoteIds = new Set(favouriteNoteIds);
     } catch (error) {
         alert(error.message || "Couldn't load this campaign. Please try again.");
         return;
@@ -4359,6 +4429,9 @@ async function displayCampaign(campaign) {
     campaignInfoButton.classList.remove("hidden");
     playerInfoButton.classList.remove("hidden");
     appHeaderCampaignActions.classList.add("hidden");
+
+    noteSearchInput.value = "";
+    categoryBeforeFavourites = DEFAULT_CATEGORY;
 
     selectCategory(DEFAULT_CATEGORY);
 }
@@ -5006,18 +5079,26 @@ exportCampaignButton.addEventListener("click", function() {
 function renderNotes(campaign) {
     noteList.innerHTML = "";
 
+    if (currentCategory === FAVOURITES_CATEGORY) {
+        renderFavouriteNotes(campaign);
+        renderNoteDetail(campaign);
+        return;
+    }
+
+    const search = getNoteSearch();
+
     // Your own drafts first (see "Drafts" above).
     if (canEditCampaign(campaign)) {
         (campaign.drafts || [])
             .filter(function(draft) {
-                return draft.category === currentCategory;
+                return draft.category === currentCategory && (!search || noteMatchesSearch(draft, search));
             })
             .forEach(function(draft) {
                 noteList.appendChild(buildDraftSidebarItem(campaign, draft));
             });
     }
 
-    const visibleNotes = campaign.notes
+    let visibleNotes = campaign.notes
         .map(function(note, index) {
             return { note: note, index: index };
         })
@@ -5025,33 +5106,183 @@ function renderNotes(campaign) {
             return (entry.note.category || DEFAULT_CATEGORY) === currentCategory;
         });
 
+    // While searching: the matches, plus the notes they're inside (faded,
+    // for context), all unfolded.
+    let matchIds = null;
+
+    if (search) {
+        const notesById = new Map(visibleNotes.map((entry) => [entry.note.id, entry.note]));
+        const shownIds = new Set();
+
+        matchIds = new Set();
+
+        visibleNotes.forEach(function({ note }) {
+            if (!noteMatchesSearch(note, search)) {
+                return;
+            }
+
+            matchIds.add(note.id);
+
+            for (let current = note; current && !shownIds.has(current.id); current = notesById.get(current.parentId)) {
+                shownIds.add(current.id);
+            }
+        });
+
+        visibleNotes = visibleNotes.filter((entry) => shownIds.has(entry.note.id));
+    }
+
     const topLevelEntries = visibleNotes.filter(function(entry) {
         return !entry.note.parentId;
     });
 
     topLevelEntries.forEach(function(entry) {
-        renderNoteAndChildren(campaign, entry, visibleNotes, 0);
+        renderNoteAndChildren(campaign, entry, visibleNotes, 0, matchIds);
     });
+
+    if (search && !noteList.hasChildNodes()) {
+        addNoteSidebarMessage(`No notes match "${noteSearchInput.value.trim()}".`);
+    }
 
     renderNoteDetail(campaign);
 }
 
 
-function renderNoteAndChildren(campaign, entry, visibleNotes, depth) {
+// matchIds: while searching, the notes that match (the rest shown are only
+// there because matches are inside them); null otherwise.
+function renderNoteAndChildren(campaign, entry, visibleNotes, depth, matchIds) {
     const childEntries = visibleNotes.filter(function(otherEntry) {
         return otherEntry.note.parentId === entry.note.id;
     });
-    const collapsed = childEntries.length > 0 && isNoteCollapsed(campaign, entry.note.id);
+    const collapsed = !matchIds && childEntries.length > 0 && isNoteCollapsed(campaign, entry.note.id);
+    const item = buildNoteSidebarItem(campaign, entry.note, depth, childEntries.length > 0, collapsed);
 
-    noteList.appendChild(buildNoteSidebarItem(campaign, entry.note, depth, childEntries.length > 0, collapsed));
+    if (matchIds && !matchIds.has(entry.note.id)) {
+        item.classList.add("note-sidebar-context");
+    }
+
+    noteList.appendChild(item);
 
     if (collapsed) {
         return;
     }
 
     childEntries.forEach(function(childEntry) {
-        renderNoteAndChildren(campaign, childEntry, visibleNotes, depth + 1);
+        renderNoteAndChildren(campaign, childEntry, visibleNotes, depth + 1, matchIds);
     });
+}
+
+
+function addNoteSidebarMessage(text) {
+    const message = document.createElement("p");
+
+    message.classList.add("note-sidebar-message");
+    message.textContent = text;
+
+    noteList.appendChild(message);
+}
+
+
+// --- Favourites ---
+// Each user's own starred notes (stored per account, so they follow them
+// across devices), listed in the Favourites tab under their categories.
+
+function isFavourite(campaign, note) {
+    return Boolean(campaign.favouriteNoteIds && campaign.favouriteNoteIds.has(note.id));
+}
+
+function renderFavouriteNotes(campaign) {
+    const search = getNoteSearch();
+    const favourites = campaign.notes.filter(function(note) {
+        return isFavourite(campaign, note) && (!search || noteMatchesSearch(note, search));
+    });
+
+    if (favourites.length === 0) {
+        addNoteSidebarMessage(search
+            ? `No favourites match "${noteSearchInput.value.trim()}".`
+            : "No favourites yet. Press the star next to a note to add it here.");
+        return;
+    }
+
+    // In tab order, each under its category's name.
+    tabButtons.forEach(function(tabButton) {
+        const category = tabButton.dataset.category;
+        const notes = favourites.filter((note) => (note.category || DEFAULT_CATEGORY) === category);
+
+        if (notes.length === 0) {
+            return;
+        }
+
+        const heading = document.createElement("h3");
+
+        heading.classList.add("note-sidebar-heading");
+        heading.textContent = getCategoryLabel(category);
+
+        noteList.appendChild(heading);
+
+        notes.forEach(function(note) {
+            noteList.appendChild(buildNoteSidebarItem(campaign, note, 0, false, false));
+        });
+    });
+}
+
+const STAR_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>';
+
+function buildFavouriteToggle(campaign, note) {
+    const favourite = isFavourite(campaign, note);
+    const button = document.createElement("button");
+
+    button.type = "button";
+    button.classList.add("note-favourite-toggle");
+    button.classList.toggle("favourited", favourite);
+    button.setAttribute("aria-pressed", String(favourite));
+    button.setAttribute("aria-label", favourite
+        ? `Remove "${note.title}" from favourites`
+        : `Add "${note.title}" to favourites`);
+    button.title = favourite ? "Remove from favourites" : "Add to favourites";
+    button.innerHTML = STAR_ICON;
+
+    button.addEventListener("click", function(event) {
+        event.stopPropagation();
+        toggleFavourite(campaign, note);
+    });
+
+    return button;
+}
+
+// Shown straight away; put back if the server doesn't save it.
+async function toggleFavourite(campaign, note) {
+    const favourite = !isFavourite(campaign, note);
+
+    function apply(value) {
+        if (value) {
+            campaign.favouriteNoteIds.add(note.id);
+        } else {
+            campaign.favouriteNoteIds.delete(note.id);
+        }
+
+        if (currentCampaign === campaign && currentCategory !== MAP_CATEGORY) {
+            renderNotes(campaign);
+            focusFavouriteToggle(note.id);
+        }
+    }
+
+    apply(favourite);
+
+    try {
+        await api.setFavourite(campaign.id, note.id, favourite);
+    } catch (error) {
+        apply(!favourite);
+        alert(error.message || "Couldn't update your favourites. Please try again.");
+    }
+}
+
+// Keeps keyboard focus on a note's star after the sidebar is redrawn.
+function focusFavouriteToggle(noteId) {
+    const toggle = noteList.querySelector(`[data-note-id="${noteId}"] .note-favourite-toggle`);
+
+    if (toggle) {
+        toggle.focus();
+    }
 }
 
 
@@ -5157,7 +5388,7 @@ function buildNoteSidebarItem(campaign, note, depth, hasChildren, collapsed) {
         });
 
         item.appendChild(toggle);
-    } else if (categorySupportsNesting(note.category || DEFAULT_CATEGORY)) {
+    } else if (categorySupportsNesting(note.category || DEFAULT_CATEGORY) && currentCategory !== FAVOURITES_CATEGORY) {
         const spacer = document.createElement("span");
         spacer.classList.add("note-toggle-spacer");
         item.appendChild(spacer);
@@ -5205,6 +5436,7 @@ function buildNoteSidebarItem(campaign, note, depth, hasChildren, collapsed) {
     main.appendChild(descriptionElement);
 
     item.appendChild(main);
+    item.appendChild(buildFavouriteToggle(campaign, note));
 
     item.addEventListener("click", function() {
         selectNote(campaign, note);
@@ -5351,7 +5583,7 @@ function showWorldMapView() {
 // if this note doesn't get one): editors always see it, to add one.
 function renderLocationMapSection(campaign, note) {
     const show = Boolean(note) &&
-        currentCategory === LOCATIONS_CATEGORY &&
+        (currentCategory === LOCATIONS_CATEGORY || currentCategory === FAVOURITES_CATEGORY) &&
         (note.category || DEFAULT_CATEGORY) === LOCATIONS_CATEGORY &&
         (Boolean(note.mapImageUrl) || canEditCampaign(campaign));
 
@@ -5546,6 +5778,11 @@ async function deleteNote(campaign, note) {
     campaign.mapPins = campaign.mapPins.filter(function(pin) {
         return pin.mapNoteId !== note.id;
     });
+
+    // The server drops it from everyone's favourites too.
+    if (campaign.favouriteNoteIds) {
+        campaign.favouriteNoteIds.delete(note.id);
+    }
 
     const noteIndex = campaign.notes.indexOf(note);
 

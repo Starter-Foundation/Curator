@@ -154,3 +154,17 @@ CREATE TABLE user_settings (
 
 -- For databases created before user settings existed: run the CREATE
 -- TABLE above.
+
+-- Notes a user has starred, listed in their Favourites tab. Personal: each
+-- member of a campaign keeps their own.
+CREATE TABLE note_favourites (
+    user_id TEXT NOT NULL,
+    note_id UUID NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, note_id)
+);
+
+CREATE INDEX idx_note_favourites_note_id ON note_favourites(note_id);
+
+-- For databases created before favourites existed: run the CREATE TABLE
+-- and CREATE INDEX above.

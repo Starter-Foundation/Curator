@@ -142,7 +142,18 @@
 
             </div>
 
-            <button id="new-note" class="btn-primary">New Note</button>
+            <div id="note-toolbar">
+
+                <button id="new-note" class="btn-primary">New Note</button>
+
+                <button id="favourites-tab" class="btn-secondary" aria-pressed="false">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+                    Favourites
+                </button>
+
+                <input type="search" id="note-search" placeholder="Search notes…" aria-label="Search notes" autocomplete="off">
+
+            </div>
 
             <div id="note-panes">
 

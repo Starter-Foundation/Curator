@@ -13,6 +13,15 @@ export default withHandler(async function handler(request, response) {
 
     const campaign = await getAccessibleCampaign(campaignId, userId);
 
+    // The caller's favourite notes (?favourites) and starring/unstarring one
+    // (?favourite=<noteId>) live here rather than in their own route, to
+    // stay under Vercel Hobby's 12-function cap. Favourites are personal,
+    // so any member can keep them, viewers included.
+    if (request.query.favourites !== undefined || request.query.favourite !== undefined) {
+        await handleFavourites(request, response, campaignId, userId);
+        return;
+    }
+
     if (request.method === "GET") {
         // Everyone's real notes, plus only the caller's own drafts.
         const notes = await query(
@@ -103,6 +112,57 @@ export default withHandler(async function handler(request, response) {
 //
 // Drafts keep the text, parent and completion only - not avatar, player or
 // owner, which other people's views (Player Info, loot) read directly.
+// GET ?favourites lists the ids of the caller's favourite notes in this
+// campaign. PUT/DELETE ?favourite=<noteId> stars/unstars one (both are
+// idempotent).
+async function handleFavourites(request, response, campaignId, userId) {
+    if (request.method === "GET") {
+        const rows = await query(
+            `SELECT f.note_id FROM note_favourites f
+             JOIN notes n ON n.id = f.note_id
+             WHERE f.user_id = $1 AND n.campaign_id = $2`,
+            [userId, campaignId]
+        );
+        response.status(200).json(rows.map((row) => row.note_id));
+        return;
+    }
+
+    if (request.method !== "PUT" && request.method !== "DELETE") {
+        response.status(405).json({ error: "Method not allowed" });
+        return;
+    }
+
+    const noteId = request.query.favourite;
+
+    if (request.method === "PUT") {
+        const [note] = isUuid(noteId)
+            ? await query(
+                `SELECT id FROM notes WHERE id = $1 AND campaign_id = $2 AND draft_by IS NULL`,
+                [noteId, campaignId]
+            )
+            : [];
+
+        if (!note) {
+            response.status(404).json({ error: "Note not found" });
+            return;
+        }
+
+        await query(
+            `INSERT INTO note_favourites (user_id, note_id) VALUES ($1, $2)
+             ON CONFLICT DO NOTHING`,
+            [userId, noteId]
+        );
+    } else if (isUuid(noteId)) {
+        await query(
+            `DELETE FROM note_favourites WHERE user_id = $1 AND note_id = $2`,
+            [userId, noteId]
+        );
+    }
+
+    response.status(204).end();
+}
+
+
 async function createDraft(campaignId, userId, title, category, body, response) {
     if (!isUuid(body.id)) {
         response.status(400).json({ error: "A draft needs an id" });
