@@ -77,15 +77,21 @@
 
                 <input type="text" id="auth-name-input" class="hidden" autocomplete="name">
 
-                <label for="auth-email-input">Email</label>
+                <p id="auth-intro" class="hidden"></p>
+
+                <label for="auth-email-input" id="auth-email-field-label">Email</label>
 
                 <input type="email" id="auth-email-input" autocomplete="email" required>
 
-                <label for="auth-password-input">Password</label>
+                <label for="auth-password-input" id="auth-password-field-label">Password</label>
 
                 <input type="password" id="auth-password-input" autocomplete="current-password" required>
 
+                <button type="button" id="auth-forgot-password-button" class="btn-text">Forgot password?</button>
+
                 <p id="auth-error" class="error-message hidden" role="alert"></p>
+
+                <p id="auth-status" class="status-message hidden" role="status"></p>
 
                 <button type="submit" id="auth-submit-button" class="btn-primary">Sign In</button>
 

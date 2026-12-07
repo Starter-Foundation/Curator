@@ -121,3 +121,20 @@ export async function updateEmail(newEmail) {
 export async function changePassword(currentPassword, newPassword) {
     return authProxyFetch("change-password", { currentPassword, newPassword });
 }
+
+// Neon Auth emails a link to its own /reset-password/:token route, which
+// redirects back to redirectTo with "&token=<token>" appended (or
+// "&error=INVALID_TOKEN" if it's expired/already used) - see
+// getPasswordResetFromUrl() in script.js. Always resolves the same way
+// whether or not the email has an account, so it can't be used to probe
+// for one.
+export async function requestPasswordReset(email) {
+    return authProxyFetch("request-password-reset", {
+        email,
+        redirectTo: `${window.location.origin}/?reset-password=1`
+    });
+}
+
+export async function resetPassword(token, newPassword) {
+    return authProxyFetch("reset-password", { token, newPassword });
+}

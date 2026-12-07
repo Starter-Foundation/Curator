@@ -1503,6 +1503,32 @@ button:focus-visible,
     outline-offset: 2px;
 }
 
+#auth-intro {
+    margin: 0 0 16px;
+}
+
+/* Sits just under the password field, pulled up into its bottom margin. */
+#auth-forgot-password-button:not(.hidden) {
+    display: block;
+}
+
+#auth-forgot-password-button {
+    margin: -10px 0 16px auto;
+    padding: 2px 0;
+    background: none;
+    color: var(--color-text-muted);
+    font-size: 14px;
+    text-decoration: underline;
+}
+
+#auth-forgot-password-button:hover {
+    color: var(--color-text);
+}
+
+#auth-status {
+    margin: 0 0 16px;
+}
+
 #auth-submit-button {
     width: 100%;
 }

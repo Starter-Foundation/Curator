@@ -5,7 +5,9 @@ import {
     signOut,
     updateProfileName,
     updateEmail,
-    changePassword
+    changePassword,
+    requestPasswordReset,
+    resetPassword
 } from "./auth.js";
 import * as api from "./api.js";
 import { parse as parseMarkdown } from "marked";
@@ -35,9 +37,14 @@ const authScreen = document.getElementById("auth-screen");
 const authForm = document.getElementById("auth-form");
 const authNameFieldLabel = document.getElementById("auth-name-field-label");
 const authNameInput = document.getElementById("auth-name-input");
+const authIntro = document.getElementById("auth-intro");
+const authEmailFieldLabel = document.getElementById("auth-email-field-label");
 const authEmailInput = document.getElementById("auth-email-input");
+const authPasswordFieldLabel = document.getElementById("auth-password-field-label");
 const authPasswordInput = document.getElementById("auth-password-input");
+const authForgotPasswordButton = document.getElementById("auth-forgot-password-button");
 const authError = document.getElementById("auth-error");
+const authStatus = document.getElementById("auth-status");
 const authSubmitButton = document.getElementById("auth-submit-button");
 const authToggleModeButton = document.getElementById("auth-toggle-mode-button");
 const signOutButton = document.getElementById("sign-out-button");
@@ -57,7 +64,11 @@ const saveProfilePasswordButton = document.getElementById("save-profile-password
 const profilePasswordStatus = document.getElementById("profile-password-status");
 const closeProfileButton = document.getElementById("close-profile-button");
 
+// "signin", "signup", "forgot" (request a reset email) or "reset" (set a
+// new password from an emailed link).
 let authMode = "signin";
+// From the emailed reset link's ?token= - see initAuth().
+let passwordResetToken = null;
 
 const newCampaignButton = document.getElementById("new-campaign");
 const campaignList = document.getElementById("campaign-list");
@@ -5846,24 +5857,89 @@ async function showApp() {
 }
 
 
+const AUTH_SUBMIT_LABELS = {
+    signin: "Sign In",
+    signup: "Sign Up",
+    forgot: "Send Reset Link",
+    reset: "Set New Password"
+};
+
+const AUTH_INTROS = {
+    forgot: "Enter your account's email and we'll send you a link to reset your password.",
+    reset: "Choose a new password for your account."
+};
+
+
 function updateAuthModeUI() {
     const isSignUp = authMode === "signup";
+    const isForgot = authMode === "forgot";
+    const isReset = authMode === "reset";
 
     authNameFieldLabel.classList.toggle("hidden", !isSignUp);
     authNameInput.classList.toggle("hidden", !isSignUp);
     authNameInput.required = isSignUp;
 
-    authSubmitButton.textContent = isSignUp ? "Sign Up" : "Sign In";
-    authToggleModeButton.textContent = isSignUp
-        ? "Already have an account? Sign In"
-        : "Need an account? Sign Up";
+    // The reset token already says whose password it is.
+    authEmailFieldLabel.classList.toggle("hidden", isReset);
+    authEmailInput.classList.toggle("hidden", isReset);
+    authEmailInput.required = !isReset;
+
+    authPasswordFieldLabel.classList.toggle("hidden", isForgot);
+    authPasswordInput.classList.toggle("hidden", isForgot);
+    authPasswordInput.required = !isForgot;
+    authPasswordFieldLabel.textContent = isReset ? "New Password" : "Password";
+    authPasswordInput.autocomplete = authMode === "signin" ? "current-password" : "new-password";
+
+    authForgotPasswordButton.classList.toggle("hidden", authMode !== "signin");
+
+    authIntro.textContent = AUTH_INTROS[authMode] || "";
+    authIntro.classList.toggle("hidden", !AUTH_INTROS[authMode]);
+
+    authSubmitButton.textContent = AUTH_SUBMIT_LABELS[authMode];
+
+    if (authMode === "signin") {
+        authToggleModeButton.textContent = "Need an account? Sign Up";
+    } else if (isSignUp) {
+        authToggleModeButton.textContent = "Already have an account? Sign In";
+    } else {
+        authToggleModeButton.textContent = "Back to Sign In";
+    }
+}
+
+
+function setAuthMode(mode) {
+    authMode = mode;
+    authError.classList.add("hidden");
+    authStatus.classList.add("hidden");
+    updateAuthModeUI();
+}
+
+
+function showAuthError(message) {
+    authError.textContent = message;
+    authError.classList.remove("hidden");
+}
+
+
+function showAuthStatus(message) {
+    authStatus.textContent = message;
+    authStatus.classList.remove("hidden");
 }
 
 
 authToggleModeButton.addEventListener("click", function() {
-    authMode = authMode === "signin" ? "signup" : "signin";
-    authError.classList.add("hidden");
-    updateAuthModeUI();
+    if (authMode === "reset") {
+        passwordResetToken = null;
+        clearPasswordResetFromUrl();
+    }
+
+    setAuthMode(authMode === "signin" ? "signup" : "signin");
+});
+
+
+authForgotPasswordButton.addEventListener("click", function() {
+    setAuthMode("forgot");
+    authEmailInput.focus();
 });
 
 
@@ -5872,11 +5948,51 @@ authForm.addEventListener("submit", async function(event) {
 
     authError.classList.add("hidden");
     authError.textContent = "";
+    authStatus.classList.add("hidden");
     authSubmitButton.disabled = true;
 
     const email = authEmailInput.value.trim();
     const password = authPasswordInput.value;
     const name = authNameInput.value.trim();
+
+    if (authMode === "forgot") {
+        try {
+            await requestPasswordReset(email);
+            showAuthStatus("If there's an account for that email, a reset link is on its way. Check your inbox (and spam folder).");
+        } catch (requestError) {
+            showAuthError(requestError.message || "Couldn't send a reset link. Please try again.");
+        } finally {
+            authSubmitButton.disabled = false;
+        }
+
+        return;
+    }
+
+    if (authMode === "reset") {
+        try {
+            await resetPassword(passwordResetToken, password);
+
+            passwordResetToken = null;
+            clearPasswordResetFromUrl();
+            authForm.reset();
+            setAuthMode("signin");
+            showAuthStatus("Password updated. Sign in with your new password.");
+        } catch (resetError) {
+            // Expired, or already used (each link works once).
+            if (/token/i.test(resetError.message || "")) {
+                passwordResetToken = null;
+                clearPasswordResetFromUrl();
+                setAuthMode("forgot");
+                showAuthError("That reset link has expired or was already used. Enter your email to get a new one.");
+            } else {
+                showAuthError(resetError.message || "Couldn't reset your password. Please try again.");
+            }
+        } finally {
+            authSubmitButton.disabled = false;
+        }
+
+        return;
+    }
 
     try {
         const { error } = authMode === "signup"
@@ -6030,6 +6146,24 @@ async function refreshCurrentUser() {
 
 
 async function initAuth() {
+    // Arriving from an emailed reset link - see requestPasswordReset() in
+    // auth.js. Shown even if already signed in, since following the link
+    // was deliberate.
+    const resetParams = new URLSearchParams(window.location.search);
+    const isPasswordResetLink = resetParams.has("reset-password");
+    const resetLinkInvalid = isPasswordResetLink && (resetParams.has("error") || !resetParams.get("token"));
+
+    if (isPasswordResetLink && !resetLinkInvalid) {
+        passwordResetToken = resetParams.get("token");
+        setAuthMode("reset");
+        showAuthScreen();
+        return;
+    }
+
+    if (resetLinkInvalid) {
+        clearPasswordResetFromUrl();
+    }
+
     const { data } = await getSession();
 
     if (data && data.session) {
@@ -6041,7 +6175,22 @@ async function initAuth() {
     } else {
         showAuthScreen();
         showInviteBannerIfPresent();
+
+        if (resetLinkInvalid) {
+            setAuthMode("forgot");
+            showAuthError("That reset link has expired or was already used. Enter your email to get a new one.");
+        }
     }
+}
+
+
+function clearPasswordResetFromUrl() {
+    const url = new URL(window.location.href);
+
+    ["reset-password", "token", "error"].forEach(function(param) {
+        url.searchParams.delete(param);
+    });
+    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
 }
 
 
